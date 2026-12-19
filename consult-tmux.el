@@ -1,12 +1,12 @@
-;;; consult-tmux.el --- Connect to tmux sessions from Emacs via consult -*- lexical-binding: t; -*-
+;;; consult-tmux.el --- Connect to tmux sessions from Emacs via vterm -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026 Aleksey Ganzha
 
 ;; Author: Aleksey Ganzha <aganzha@yandex.ru>
 ;; URL https://github.com/aganzha/consult-tmux
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "30.2"))
-;; Keywords: convenience, consult, tmux
+;; Package-Requires: ((emacs "30.2") (vterm "0.0.1"))
+;; Keywords: convenience, processes, tmux
 
 ;; This file is not part of GNU Emacs.
 
@@ -23,17 +23,17 @@
 ;; You should have received a copy of the GNU General Public License
 ;; along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-;; Keywords: convenience, consult, tmux
+;; Keywords: convenience, processes, tmux
 
 ;;; Commentary:
 ;; Provides `consult-tmux', which lists active tmux sessions in the
-;; minibuffer (consult/vertico) and attaches to the chosen one in a
+;; minibuffer (plain `completing-read' -- works with vertico, selectrum
+;; or the default completion UI) and attaches to the chosen one in a
 ;; dedicated vterm buffer.  Reuses an existing buffer if the session
 ;; is already attached.
 
 ;;; Code:
 
-(require 'consult)
 (require 'vterm)
 
 (defgroup consult-tmux nil
@@ -120,33 +120,53 @@ by extrating from LINE"
       (with-current-buffer bufname
         (vterm-send-string (format "tmux attach -t %s\n" (car tmux-window)))))))
 
-(defun consult-tmux--state ()
-  "Preview the vterm buffer for the selected tmux window, if it exists."
-  (let ((preview (consult--buffer-preview)))
-    (lambda (action cand)
-      (if cand
-      (let* ((buffer-name (consult-tmux--buffer-name cand)))
-        (funcall preview action buffer-name))))))
+(defvar consult-tmux--last-preview nil
+  "Buffer name currently shown by the preview, or nil.")
+
+(defun consult-tmux--preview-display ()
+  "Display the vterm buffer of the current minibuffer candidate, if it exists.
+Runs from `post-command-hook' while `consult-tmux' is active."
+  (when (minibufferp (current-buffer))
+    (let* ((entry (assoc (minibuffer-contents) consult-tmux--alist))
+           (bufname (and entry (consult-tmux--buffer-name (cdr entry)))))
+      (when (and bufname (get-buffer bufname)
+                 (not (equal bufname consult-tmux--last-preview)))
+        (setq consult-tmux--last-preview bufname)
+        (display-buffer bufname)))))
+
+(defun consult-tmux--teardown-preview ()
+  "Remove the preview hook from the minibuffer."
+  (remove-hook 'post-command-hook #'consult-tmux--preview-display t))
+
+(defun consult-tmux--setup-preview ()
+  "Install the preview hooks in the minibuffer."
+  (setq consult-tmux--last-preview nil)
+  (add-hook 'post-command-hook #'consult-tmux--preview-display nil t)
+  (add-hook 'minibuffer-exit-hook #'consult-tmux--teardown-preview nil t))
+
+(defun consult-tmux--completion-table (cands)
+  "Return a completion table for candidate strings CANDS
+with completion category `consult-tmux-category'."
+  (lambda (str pred action)
+    (if (eq action 'metadata)
+        `(metadata (category . ,consult-tmux-category))
+      (complete-with-action action cands str pred))))
 
 ;;;###autoload
 (defun consult-tmux ()
   "Select a tmux window and attach to it in a vterm buffer."
   (interactive)
-  (let* ((sessions (consult-tmux--windows))
-         (cands    (mapcar (lambda (s)
-                             (propertize (car s)
-                                         'consult--candidate (cdr s)))
-                           sessions)))
+  (let ((sessions (consult-tmux--windows)))
     (setq consult-tmux--alist sessions)
-    (when-let ((tmux-window (consult--read cands
-                                       :prompt consult-tmux-prompt
-                                       :sort nil
-                                       :category consult-tmux-category
-                                       :state (consult-tmux--state)
-                                       :lookup #'consult--lookup-candidate
-                                       :require-match t
-                                       )))
-      (consult-tmux--attach tmux-window))))
+    (when-let ((choice
+                (minibuffer-with-setup-hook #'consult-tmux--setup-preview
+                  (completing-read
+                   consult-tmux-prompt
+                   (consult-tmux--completion-table (mapcar #'car sessions))
+                   nil t nil
+                   'consult-tmux-history))))
+      (when-let ((entry (assoc choice sessions)))
+        (consult-tmux--attach (cdr entry))))))
 
 
 (defvar consult-tmux-map
@@ -159,14 +179,15 @@ by extrating from LINE"
 (defun consult-tmux-rename-window (target)
   "Rename the tmux window TARGET, then refresh the candidate list.
 
-TARGET is the full tmux target 'session:window'."
+TARGET is the display string of the tmux window candidate, as
+selected in the minibuffer."
   (interactive "sWindow to rename: ")
   (let* ((entry (assoc target consult-tmux--alist))
         (new (read-string (format "New name for %s: " target)))
-        (old (car (cdr entry))))
+        (tgt (car (cdr entry))))
     (shell-command
      (format "tmux rename-window -t %s %s"
-             (shell-quote-argument old)
+             (shell-quote-argument tgt)
              (shell-quote-argument new)))
     (when (bound-and-true-p vertico-exit)
       (vertico-exit))
@@ -177,6 +198,6 @@ TARGET is the full tmux target 'session:window'."
   (add-to-list 'embark-keymap-alist
                (cons consult-tmux-category 'consult-tmux-map)))
 
-
+(princ "💦 1its new!\n" #'external-debugging-output)
 (provide 'consult-tmux)
 ;;; consult-tmux.el ends here
