@@ -4,7 +4,7 @@
 
 ;; Author: Aleksey Ganzha <aganzha@yandex.ru>
 ;; URL https://github.com/aganzha/tmux-ctl
-;; Version: 0.1.2
+;; Version: 0.1.3
 ;; Package-Requires: ((emacs "30.2"))
 ;; Keywords: convenience, processes, tmux
 
@@ -40,6 +40,8 @@
 
 (declare-function eat-term-process "eat" (term))
 (declare-function eat-term-send-string "eat" (term string))
+(declare-function vterm "vterm" (&optional buffer-name))
+(declare-function vterm-send-string "vterm" (string &optional paste-p))
 
 (defvar embark-keymap-alist)
 
