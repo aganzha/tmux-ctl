@@ -38,15 +38,30 @@
 
 ;;; Code:
 
-(require 'vterm)
-
 (defgroup consult-tmux nil
   "Connect to tmux sessions via consult."
   :group 'convenience)
 
-(defcustom consult-tmux-buffer-prefix "*vterm-tmux-"
-  "Prefix for vterm buffers created by `consult-tmux'.
-Full buffer name is PREFIX + session name + \"*\"."
+(defcustom consult-tmux-terminal 'vterm
+  "Terminal emulator command used to attach to tmux sessions.
+
+Must be a symbol naming an interactive Emacs command which, when
+called in the current buffer, opens a terminal there and whose
+buffers accept `vterm-send-string'-style functions.  The default
+is `vterm'.  Alternatives: `eat', or any wrapper you wrote around
+e.g. eat/eshell -- as long as it starts a terminal in the current
+buffer and can receive keystrokes via the same API."
+  :type '(choice (const :tag "vterm" vterm)
+                 (const :tag "eat" eat)
+                 (function :tag "Custom command"))
+  :group 'consult-tmux)
+
+(defcustom consult-tmux-buffer-prefix "-*-vterm-tmux-"
+  "Prefix for terminal buffers created by `consult-tmux'.
+Full buffer name is PREFIX + session name + \" tmux:...\" + \"-*-\".
+This must be a unique prefix (leading and closing \"-*-\" markers are
+added by `consult-tmux--buffer-name'), and it must not collide
+with regular file-visiting buffers."
   :type 'string
   :group 'consult-tmux)
 
@@ -113,23 +128,45 @@ by extrating from LINE"
   "Compose buffer name from WINDOW-NAME."
   (format "-*-%s%s tmux:%s-*-" consult-tmux-buffer-prefix (cdr tmux-window) (car tmux-window)))
 
+(defun consult-tmux--create-terminal (bufname)
+  "Create the configured terminal (`consult-tmux-terminal') as BUFNAME."
+  (cond
+   ((eq consult-tmux-terminal 'vterm)
+    (let ((vterm-buffer-name bufname))
+      (vterm bufname)))
+   (t
+    ;; eat and similar commands create their buffer themselves
+    (funcall consult-tmux-terminal)
+    (rename-buffer bufname t))))
+
+(defun consult-tmux--send-string (bufname str)
+  "Send STR as keystrokes into the terminal buffer BUFNAME."
+  (with-current-buffer bufname
+    (cond
+     ((eq consult-tmux-terminal 'vterm)
+      (vterm-send-string str))
+     ((fboundp 'eat-term-send-string)
+      (goto-char (point-max))
+      (eat-term-send-string (eat-term-process) str))
+     (t
+      (error "Don't know how to send keystrokes to %s" consult-tmux-terminal)))))
+
 (defun consult-tmux--attach (tmux-window)
-  "Attach to TMUX-WINDOW in a dedicated vterm buffer."
+  "Attach to TMUX-WINDOW in a dedicated terminal buffer."
   (let* ((bufname (consult-tmux--buffer-name tmux-window))
          (buf     (get-buffer bufname)))
     (if (and buf (buffer-live-p buf))
         (switch-to-buffer buf)
-      (let ((vterm-buffer-name bufname))
-        (vterm bufname))
-      ;; vterm needs a moment to start the shell before it can receive
-      ;; input; sending immediately loses the command
+      (consult-tmux--create-terminal bufname)
+      ;; terminals need a moment to start the shell before they can
+      ;; receive input; sending immediately loses the command
       (run-at-time
        0.5 nil
        (lambda ()
          (when (buffer-live-p (get-buffer bufname))
-           (with-current-buffer bufname
-             (vterm-send-string
-              (format "tmux attach -t %s\n" (car tmux-window))))))))))
+           (consult-tmux--send-string
+            bufname
+            (format "tmux attach -t %s\n" (car tmux-window)))))))))
 
 (defvar consult-tmux--last-preview nil
   "Buffer name currently shown by the preview, or nil.")
