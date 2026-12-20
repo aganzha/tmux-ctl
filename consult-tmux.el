@@ -31,6 +31,10 @@
 ;; or the default completion UI) and attaches to the chosen one in a
 ;; dedicated vterm buffer.  Reuses an existing buffer if the session
 ;; is already attached.
+;;
+;; Also provides `consult-tmux-new-session' which creates a new
+;; *detached* tmux session -- it lives independently of Emacs and can
+;; be reattached later (e.g. via `consult-tmux' or plain `tmux attach').
 
 ;;; Code:
 
@@ -153,6 +157,41 @@ with completion category `consult-tmux-category'."
       (complete-with-action action cands str pred))))
 
 ;;;###autoload
+(defun consult-tmux-new-session (&optional attach)
+  "Create a new *detached* tmux session.
+
+The session starts with =tmux new-session -d= and lives
+completely independently of Emacs.  With non-nil prefix arg
+ATTACH, immediately attach to it in a vterm buffer."
+  (interactive "P")
+  (let* ((name (read-string "New tmux session name: ")))
+    (when (string-empty-p name)
+      (user-error "Session name must not be empty"))
+    (when (member name (split-string
+                        (shell-command-to-string
+                         "tmux list-sessions -F '#{session_name}' 2>/dev/null")
+                        "\n" t))
+      (user-error "Session %s already exists" name))
+    (shell-command
+     (format "tmux new-session -d -s %s"
+             (shell-quote-argument name)))
+    ;; name the initial window after the session, so that window-based
+    ;; buffer names (`consult-tmux--buffer-name') look right
+    (shell-command
+     (format "tmux rename-window -t %s %s"
+             (shell-quote-argument (concat name ":0"))
+             (shell-quote-argument name)))
+    (message "Created tmux session %s" name)
+    (when attach
+      (let* ((wname (string-trim
+                     (shell-command-to-string
+                      (format "tmux list-windows -t %s -F '#{window_name}'"
+                              (shell-quote-argument name)))))
+             (target (concat name ":0")))
+        (consult-tmux--attach (cons target wname))))))
+
+
+;;;###autoload
 (defun consult-tmux ()
   "Select a tmux window and attach to it in a vterm buffer."
   (interactive)
@@ -182,14 +221,15 @@ with completion category `consult-tmux-category'."
 TARGET is the display string of the tmux window candidate, as
 selected in the minibuffer."
   (interactive "sWindow to rename: ")
-  (let* ((entry (assoc target consult-tmux--alist))
+  (let* ((entry (or (assoc target consult-tmux--alist)
+                    (user-error "No such tmux window: %s" target)))
         (new (read-string (format "New name for %s: " target)))
         (tgt (car (cdr entry))))
     (shell-command
      (format "tmux rename-window -t %s %s"
              (shell-quote-argument tgt)
              (shell-quote-argument new)))
-    (when (bound-and-true-p vertico-exit)
+    (when (fboundp 'vertico-exit)
       (vertico-exit))
     (consult-tmux)))
 
@@ -198,6 +238,5 @@ selected in the minibuffer."
   (add-to-list 'embark-keymap-alist
                (cons consult-tmux-category 'consult-tmux-map)))
 
-(princ "💦 1its new!\n" #'external-debugging-output)
 (provide 'consult-tmux)
 ;;; consult-tmux.el ends here
