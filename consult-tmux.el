@@ -242,8 +242,27 @@ also usable as an embark action on `consult-tmux' candidates."
   (let ((map (make-sparse-keymap)))
     (define-key map "r" #'consult-tmux-rename-window)
     (define-key map "n" #'consult-tmux-new-session)
+    (define-key map "k" #'consult-tmux-kill-session)
     map)
   "Keymap for `consult-tmux' embark actions.")
+
+
+(defun consult-tmux-kill-session (target)
+  "Kill the tmux session of the window TARGET (embark action).
+
+TARGET is the display string of a `consult-tmux' candidate; the
+session is extracted from its tmux target 'session:window'.
+Asks for confirmation first, then refreshes the candidate list."
+  (interactive "sSession to kill: ")
+  (let* ((entry (or (assoc target consult-tmux--alist)
+                    (user-error "No such tmux window: %s" target)))
+         (session (car (split-string (car (cdr entry)) ":" t)))
+         (wname (cdr (cdr entry))))
+    (when (yes-or-no-p (format "Kill tmux session %s (window %s)? " session wname))
+      (shell-command
+       (format "tmux kill-session -t %s"
+               (shell-quote-argument session)))
+      (run-at-time 0 nil #'consult-tmux))))
 
 
 (defun consult-tmux-rename-window (target)
