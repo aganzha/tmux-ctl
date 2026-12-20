@@ -4,7 +4,7 @@
 
 ;; Author: Aleksey Ganzha <aganzha@yandex.ru>
 ;; URL https://github.com/aganzha/tmux-ctl
-;; Version: 0.1.1
+;; Version: 0.1.2
 ;; Package-Requires: ((emacs "30.2"))
 ;; Keywords: convenience, processes, tmux
 
@@ -37,6 +37,11 @@
 ;; be reattached later (e.g. via `tmux-ctl' or plain `tmux attach').
 
 ;;; Code:
+
+(declare-function eat-term-process "eat" (term))
+(declare-function eat-term-send-string "eat" (term string))
+
+(defvar embark-keymap-alist)
 
 (defgroup tmux-ctl nil
   "Control tmux sessions from Emacs."
@@ -92,7 +97,9 @@ Used by marginalia and embark to dispatch annotators/actions."
 
 
 (defcustom tmux-ctl-format "#{session_name}:#{window_index}:#{window_name}:#{pane_current_path}"
-  "Format for: tmux -F format for list-windows.")
+  "Format for: tmux -F format for list-windows."
+  :type 'string
+  :group 'tmux-ctl)
 
 (defvar tmux-ctl--alist nil
   "Alist of (display-string . (target . window-name)).")
@@ -288,7 +295,7 @@ also usable as an embark action on `tmux-ctl' candidates."
   "Kill the tmux session of the window TARGET (embark action).
 
 TARGET is the display string of a `tmux-ctl' candidate; the
-session is extracted from its tmux target 'session:window'.
+session is extracted from its tmux target `session:window'.
 Asks for confirmation first, then refreshes the candidate list."
   (interactive "sSession to kill: ")
   (let* ((entry (or (assoc target tmux-ctl--alist)
