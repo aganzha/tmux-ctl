@@ -121,8 +121,15 @@ by extrating from LINE"
         (switch-to-buffer buf)
       (let ((vterm-buffer-name bufname))
         (vterm bufname))
-      (with-current-buffer bufname
-        (vterm-send-string (format "tmux attach -t %s\n" (car tmux-window)))))))
+      ;; vterm needs a moment to start the shell before it can receive
+      ;; input; sending immediately loses the command
+      (run-at-time
+       0.5 nil
+       (lambda ()
+         (when (buffer-live-p (get-buffer bufname))
+           (with-current-buffer bufname
+             (vterm-send-string
+              (format "tmux attach -t %s\n" (car tmux-window))))))))))
 
 (defvar consult-tmux--last-preview nil
   "Buffer name currently shown by the preview, or nil.")
@@ -157,16 +164,37 @@ with completion category `consult-tmux-category'."
       (complete-with-action action cands str pred))))
 
 ;;;###autoload
-(defun consult-tmux-new-session (&optional attach)
-  "Create a new *detached* tmux session.
+(defun consult-tmux-new-session (&optional _target detach)
+  "Create a new tmux session and immediately attach to it in vterm.
 
-The session starts with =tmux new-session -d= and lives
-completely independently of Emacs.  With non-nil prefix arg
-ATTACH, immediately attach to it in a vterm buffer."
+The session is created detached with =tmux new-session -d= -- it
+lives independently of Emacs and survives Emacs exiting -- and is
+then attached in a dedicated vterm buffer.  With non-nil prefix
+arg DETACH, do NOT attach: just create the session.
+_TARGET accepts the embark candidate (ignored): the command is
+also usable as an embark action on `consult-tmux' candidates."
   (interactive "P")
-  (let* ((name (read-string "New tmux session name: ")))
+  (consult-tmux--new-session (not detach)))
+
+(defun consult-tmux--new-session (&optional do-attach)
+  "Create a new detached tmux session; DO-ATTACH non-nil attaches to it."
+  ;; NOTE: when fired as an embark action, embark runs the command right
+  ;; after its own minibuffer setup with a pre-filled minibuffer and a
+  ;; post-command-hook; a prompt opened in that state gets killed
+  ;; instantly by that hook and returns the leftover text (the embark
+  ;; target).  So instead of prompting, always schedule at top level.
+  (run-at-time 0 nil #'consult-tmux--new-session-at-top do-attach))
+
+(defun consult-tmux--new-session-at-top (&optional do-attach)
+  "Prompt for a name and create a new tmux session, optionally attaching."
+  (let* ((name (read-from-minibuffer "New tmux session name: ")))
+    (setq name (string-trim name))
     (when (string-empty-p name)
       (user-error "Session name must not be empty"))
+    ;; guard against junk sneaking in (e.g. a prefilled nested minibuffer):
+    ;; a tmux session name must be a simple token
+    (unless (string-match-p "\\`[A-Za-z0-9_.-]+\\'" name)
+      (user-error "Session name must contain only letters, digits, '.', '_' or '-'. Got: %S" name))
     (when (member name (split-string
                         (shell-command-to-string
                          "tmux list-sessions -F '#{session_name}' 2>/dev/null")
@@ -182,7 +210,9 @@ ATTACH, immediately attach to it in a vterm buffer."
              (shell-quote-argument (concat name ":0"))
              (shell-quote-argument name)))
     (message "Created tmux session %s" name)
-    (when attach
+    ;; always attach right away -- a just-created detached session with
+    ;; no client makes little sense; C-u keeps it detached instead
+    (when do-attach
       (let* ((wname (string-trim
                      (shell-command-to-string
                       (format "tmux list-windows -t %s -F '#{window_name}'"
@@ -211,6 +241,7 @@ ATTACH, immediately attach to it in a vterm buffer."
 (defvar consult-tmux-map
   (let ((map (make-sparse-keymap)))
     (define-key map "r" #'consult-tmux-rename-window)
+    (define-key map "n" #'consult-tmux-new-session)
     map)
   "Keymap for `consult-tmux' embark actions.")
 
@@ -223,15 +254,13 @@ selected in the minibuffer."
   (interactive "sWindow to rename: ")
   (let* ((entry (or (assoc target consult-tmux--alist)
                     (user-error "No such tmux window: %s" target)))
-        (new (read-string (format "New name for %s: " target)))
-        (tgt (car (cdr entry))))
+         (new (read-string (format "New name for %s: " target)))
+         (tgt (car (cdr entry))))
     (shell-command
      (format "tmux rename-window -t %s %s"
              (shell-quote-argument tgt)
              (shell-quote-argument new)))
-    (when (fboundp 'vertico-exit)
-      (vertico-exit))
-    (consult-tmux)))
+    (run-at-time 0 nil #'consult-tmux)))
 
 
 (with-eval-after-load 'embark
